@@ -1,0 +1,10 @@
+node_modules/
+.env
+.vscode
+.continue/
+.openclaude/
+ALGORITHM_REPORT.md
+FRONTEND_API.md
+FRONTEND_DESIGN.md
+PROJECT_SUMMARY.md
+REPORT.md
