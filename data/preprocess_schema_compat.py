@@ -33,6 +33,51 @@ MAX_REVIEWS_PER_BOOK = 50  # Cap to avoid MongoDB doc size limit (16MB)
 
 
 # ============================================================================
+# CSV READER WITH ENCODING HANDLING
+# ============================================================================
+
+def read_csv(filepath):
+    """Read CSV with encoding fallback to fix mojibake (broken German/French chars)."""
+    for enc in ['utf-8', 'latin-1']:
+        try:
+            df = pd.read_csv(filepath, low_memory=False, encoding=enc)
+            print(f"  Encoding: {enc}")
+            return df
+        except UnicodeDecodeError:
+            continue
+    df = pd.read_csv(filepath, low_memory=False, encoding='latin-1')
+    print(f"  Encoding: latin-1 (fallback)")
+    return df
+
+
+def fix_mojibake(text):
+    """Fix broken characters in Book-Crossing CSV (corrupted umlauts).
+
+    Pattern: Ã?Â¤ = C3 3F C2 A4 (a '?' inserted into UTF-8 sequence).
+    The Ã? prefix is stripped, leaving Â¤ which maps to ä.
+    """
+    if not isinstance(text, str):
+        return text
+    # Corrupted: Ã?ÂX -> ÂX -> correct char
+    # Step 1: Remove the injected Ã? before Â
+    text = text.replace('\u00c3?\u00c2', '\u00c2')
+    # Step 2: Decode remaining double-byte sequences (ÂX -> char)
+    double_bytes = {
+        '\u00c2\xa4': 'ä',  # ä
+        '\u00c2\xb6': 'ö',  # ö
+        '\u00c2\xbc': 'ü',  # ü
+        '\u00c2\x9f': 'ß',  # ß
+        '\u00c2\xa9': 'é',  # é
+        '\u00c2\xa2': 'â',  # â
+        '\u00c2\xae': '®',  # ®
+        '\u00c2\xa7': '§',  # §
+    }
+    for bad, good in double_bytes.items():
+        text = text.replace(bad, good)
+    return text
+
+
+# ============================================================================
 # TEXT CLEANING UTILITIES
 # ============================================================================
 
@@ -143,7 +188,7 @@ def process_books(filepath):
     print(f"Processing Books: {filepath}")
     print(f"{'='*60}")
 
-    df = pd.read_csv(filepath, low_memory=False)
+    df = read_csv(filepath)
     print(f"  Loaded {len(df):,} rows")
 
     records = []
@@ -152,8 +197,8 @@ def process_books(filepath):
         if not isbn:
             continue
 
-        title = str(row.get('Book-Title', '')).strip()
-        author = str(row.get('Book-Author', '')).strip()
+        title = fix_mojibake(str(row.get('Book-Title', '')).strip())
+        author = fix_mojibake(str(row.get('Book-Author', '')).strip())
 
         year = None
         try:
@@ -171,7 +216,7 @@ def process_books(filepath):
             'author': author,
             'author_normalized': author.lower() if author else '',
             'year': year,
-            'publisher': str(row.get('Publisher', '')).strip() if pd.notna(row.get('Publisher')) else '',
+            'publisher': fix_mojibake(str(row.get('Publisher', '')).strip()) if pd.notna(row.get('Publisher')) else '',
             'image_urls': {
                 'small': str(row.get('Image-URL-S', '')).strip() if pd.notna(row.get('Image-URL-S')) else '',
                 'medium': str(row.get('Image-URL-M', '')).strip() if pd.notna(row.get('Image-URL-M')) else '',
@@ -200,7 +245,7 @@ def process_reviews(filepath):
     print(f"Processing Reviews: {filepath}")
     print(f"{'='*60}")
 
-    df = pd.read_csv(filepath, low_memory=False)
+    df = read_csv(filepath)
     print(f"  Loaded {len(df):,} rows")
 
     reviews_by_isbn = defaultdict(list)
@@ -272,7 +317,7 @@ def process_ratings(filepath):
     print(f"Processing Ratings: {filepath}")
     print(f"{'='*60}")
 
-    df = pd.read_csv(filepath, low_memory=False)
+    df = read_csv(filepath)
     print(f"  Loaded {len(df):,} rows")
 
     records = []
@@ -313,7 +358,7 @@ def process_users(filepath):
     print(f"Processing Users: {filepath}")
     print(f"{'='*60}")
 
-    df = pd.read_csv(filepath, low_memory=False)
+    df = read_csv(filepath)
     if 'Location' in df.columns:
         df['Location'] = df['Location'].replace('n/a', np.nan).astype(str).str.strip()
 
@@ -366,7 +411,7 @@ def process_inventory(filepath):
     print(f"Processing Inventory: {filepath}")
     print(f"{'='*60}")
 
-    df = pd.read_csv(filepath, low_memory=False)
+    df = read_csv(filepath)
     print(f"  Loaded {len(df):,} rows")
 
     def safe_num(val):

@@ -32,7 +32,8 @@ import matplotlib.pyplot as plt
 # ============================================================================
 RUN_MODE = "local"  # "colab" or "local"
 
-MONGO_URI = "mongodb+srv://bookstorecluster_db_user:uiVGqBUojL8PkAex@bookstorecluster.6bctxlr.mongodb.net/"
+# MONGO_URI = "mongodb+srv://bookstorecluster_db_user:uiVGqBUojL8PkAex@bookstorecluster.6bctxlr.mongodb.net/"
+MONGO_URI = "mongodb://localhost:27017/"
 DB_NAME = "Bookstore"
 
 if RUN_MODE == "colab":

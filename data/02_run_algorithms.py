@@ -1,8 +1,8 @@
 """
 Step 2: Run K-Means + Apriori on Full Data
-Reads params.json from Step 1, runs both algorithms, updates MongoDB.
+Reads params.json from Step 1, runs both algorithms, exports JSON for mongoimport.
 
-Run in Google Colab OR locally. Expected runtime: 15-30 minutes.
+Run in Google Colab OR locally. Expected runtime: 10-20 minutes.
 """
 
 # @title Install dependencies (uncomment for Colab)
@@ -12,7 +12,8 @@ import pandas as pd
 import numpy as np
 import json
 import os
-from pymongo import MongoClient, UpdateOne
+from pymongo import MongoClient
+# from pymongo import UpdateOne  # Uncomment if using old direct-write approach
 from collections import Counter, defaultdict
 
 from sklearn.cluster import MiniBatchKMeans
@@ -26,7 +27,8 @@ from mlxtend.preprocessing import TransactionEncoder
 # ============================================================================
 RUN_MODE = "local"  # "colab" or "local"
 
-MONGO_URI = "mongodb+srv://bookstorecluster_db_user:uiVGqBUojL8PkAex@bookstorecluster.6bctxlr.mongodb.net/"
+# MONGO_URI = "mongodb+srv://bookstorecluster_db_user:uiVGqBUojL8PkAex@bookstorecluster.6bctxlr.mongodb.net/"
+MONGO_URI = "mongodb://localhost:27017/"
 DB_NAME = "Bookstore"
 
 if RUN_MODE == "colab":
@@ -34,7 +36,7 @@ if RUN_MODE == "colab":
 else:
     OUTPUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
 
-PARAMS_PATH = os.path.join(OUTPUT_PATH, "params.json")
+PARAMS_PATH = os.path.join(OUTPUT_PATH, "params_low.json")
 REPORT_PATH = os.path.join(OUTPUT_PATH, "ALGORITHM_REPORT.md")
 RANDOM_STATE = 42
 TOP_N_RULES = 5
@@ -81,7 +83,7 @@ def extract_book_features(books):
 
 
 def filter_transactions_by_item_freq(transactions, min_freq=3):
-    """Filter to popular items — prevents OOM in Apriori."""
+    """Filter to popular items to prevent OOM in Apriori."""
     item_counts = Counter()
     for t in transactions:
         for item in t:
@@ -100,19 +102,14 @@ def filter_transactions_by_item_freq(transactions, min_freq=3):
     return filtered
 
 
-def safe_bulk_write(collection, ops, max_retries=3):
-    """Retry bulk_write on connection errors."""
-    for attempt in range(max_retries):
-        try:
-            collection.bulk_write(ops)
-            return True
-        except Exception as e:
-            if attempt < max_retries - 1:
-                print(f"    [retry {attempt+1}/{max_retries}] {type(e).__name__}: {e}")
-                import time; time.sleep(5)
-            else:
-                print(f"    [FAILED after {max_retries} retries] {e}")
-                return False
+def export_json(data, filepath):
+    """Write list of dicts as JSON array file for mongoimport."""
+    os.makedirs(os.path.dirname(filepath), exist_ok=True)
+    with open(filepath, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, default=str)
+    size_mb = os.path.getsize(filepath) / (1024 * 1024)
+    print(f"  Exported: {filepath} ({len(data):,} docs, {size_mb:.1f} MB)")
+    return filepath
 
 
 # ============================================================================
@@ -240,6 +237,7 @@ def run_apriori(ratings, min_support, min_confidence):
         del df_enc
         return {}, 0, 0
 
+    n_itemsets = len(freq)
     rules = association_rules(freq, metric="confidence", min_threshold=min_confidence)
     print(f"  Rules: {len(rules):,}")
 
@@ -264,66 +262,119 @@ def run_apriori(ratings, min_support, min_confidence):
         result[isbn] = sorted(result[isbn], key=lambda x: x["confidence"], reverse=True)[:TOP_N_RULES]
 
     print(f"  Books with rules: {len(result):,}")
-    return dict(result), len(rules), len(freq)
+    return dict(result), len(rules), n_itemsets
 
 
 # ============================================================================
-# UPDATE MONGODB
+# OLD APPROACH: DIRECT MONGODB WRITE (slow, use only if needed)
 # ============================================================================
 
-def update_books(db, books, km_results, ap_results):
-    print(f"\n  Updating books in MongoDB...")
-    ops, updated, failed = [], 0, 0
-    BATCH = 500
+# def safe_bulk_write(collection, ops, max_retries=3):
+#     """Retry bulk_write on connection errors."""
+#     for attempt in range(max_retries):
+#         try:
+#             collection.bulk_write(ops)
+#             return True
+#         except Exception as e:
+#             if attempt < max_retries - 1:
+#                 print(f"    [retry {attempt+1}/{max_retries}] {type(e).__name__}: {e}")
+#                 import time; time.sleep(5)
+#             else:
+#                 print(f"    [FAILED after {max_retries} retries] {e}")
+#                 return False
 
+# def update_books(db, books, km_results, ap_results):
+#     """Write algorithm results directly to MongoDB via bulk_write."""
+#     print(f"\n  Updating books in MongoDB...")
+#     ops, updated, failed = [], 0, 0
+#     BATCH = 300
+#     for book in books:
+#         isbn = book.get("isbn", "")
+#         update = {}
+#         if isbn in km_results:
+#             cid, clabel = km_results[isbn]
+#             update["cluster_id"] = cid
+#             update["cluster_label"] = clabel
+#         if isbn in ap_results:
+#             update["association_rules"] = ap_results[isbn]
+#         if update:
+#             ops.append(UpdateOne({"isbn": isbn}, {"$set": update}))
+#             updated += 1
+#         if len(ops) >= BATCH:
+#             if not safe_bulk_write(db.books, ops):
+#                 failed += len(ops)
+#             ops = []
+#             print(f"    {updated:,} books...")
+#     if ops:
+#         if not safe_bulk_write(db.books, ops):
+#             failed += len(ops)
+#     print(f"  Done: {updated:,} books updated ({failed} failed)")
+
+# def update_users(db, users, u_results):
+#     """Write K-Means results directly to MongoDB via bulk_write."""
+#     print(f"\n  Updating users in MongoDB...")
+#     ops, updated, failed = [], 0, 0
+#     BATCH = 500
+#     for user in users:
+#         uid = user.get("user_id", "")
+#         if uid in u_results:
+#             cid, clabel = u_results[uid]
+#             ops.append(UpdateOne({"user_id": uid}, {"$set": {"cluster_id": cid, "cluster_label": clabel}}))
+#             updated += 1
+#         if len(ops) >= BATCH:
+#             if not safe_bulk_write(db.users, ops):
+#                 failed += len(ops)
+#             ops = []
+#             print(f"    {updated:,} users...")
+#     if ops:
+#         if not safe_bulk_write(db.users, ops):
+#             failed += len(ops)
+#     print(f"  Done: {updated:,} users updated ({failed} failed)")
+
+
+# ============================================================================
+# NEW APPROACH: EXPORT JSON -> mongoimport (fast)
+# ============================================================================
+
+def merge_book_results(books, km_results, ap_results):
+    """Merge algorithm results into book documents in RAM, then export JSON."""
+    print(f"\n  Merging results into {len(books):,} book documents...")
+    updated = 0
     for book in books:
         isbn = book.get("isbn", "")
-        update = {}
+        book.pop("_id", None)  # mongoimport will regenerate
 
         if isbn in km_results:
             cid, clabel = km_results[isbn]
-            update["cluster_id"] = cid
-            update["cluster_label"] = clabel
+            book["cluster_id"] = cid
+            book["cluster_label"] = clabel
 
         if isbn in ap_results:
-            update["association_rules"] = ap_results[isbn]
+            book["association_rules"] = ap_results[isbn]
 
-        if update:
-            ops.append(UpdateOne({"isbn": isbn}, {"$set": update}))
+        if isbn in km_results or isbn in ap_results:
             updated += 1
 
-        if len(ops) >= BATCH:
-            if not safe_bulk_write(db.books, ops):
-                failed += len(ops)
-            ops = []
-            print(f"    {updated:,} books...")
-
-    if ops:
-        if not safe_bulk_write(db.books, ops):
-            failed += len(ops)
-    print(f"  Done: {updated:,} books updated ({failed} failed)")
+    print(f"  Merged: {updated:,} books updated")
+    return books
 
 
-def update_users(db, users, u_results):
-    print(f"\n  Updating users in MongoDB...")
-    ops, updated, failed = [], 0, 0
-    BATCH = 500
-
+def merge_user_results(users, u_results):
+    """Merge K-Means results into user documents in RAM, then export JSON."""
+    print(f"\n  Merging results into {len(users):,} user documents...")
+    updated = 0
     for user in users:
         uid = user.get("user_id", "")
+        user.pop("_id", None)
+
         if uid in u_results:
             cid, clabel = u_results[uid]
-            ops.append(UpdateOne({"user_id": uid}, {"$set": {"cluster_id": cid, "cluster_label": clabel}}))
+            user["cluster_id"] = cid
+            user["cluster_label"] = clabel
             updated += 1
-        if len(ops) >= BATCH:
-            if not safe_bulk_write(db.users, ops):
-                failed += len(ops)
-            ops = []
-            print(f"    {updated:,} users...")
-    if ops:
-        if not safe_bulk_write(db.users, ops):
-            failed += len(ops)
-    print(f"  Done: {updated:,} users updated ({failed} failed)")
+
+    print(f"  Merged: {updated:,} users updated")
+    return users
 
 
 # ============================================================================
@@ -402,16 +453,11 @@ def main():
 
     params = load_params()
 
-    client = MongoClient(
-        MONGO_URI,
-        serverSelectionTimeoutMS=30000,
-        socketTimeoutMS=120000,
-        connectTimeoutMS=30000,
-        maxPoolSize=10,
-    )
+    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=30000)
     db = client[DB_NAME]
     print(f"Connected to {DB_NAME}")
 
+    # Load data
     books = list(db.books.find({}))
     ratings = list(db.ratings.find({}))
     users = list(db.users.find({}))
@@ -422,16 +468,32 @@ def main():
     ap_results, n_rules, n_itemsets = run_apriori(ratings, params["apriori_support"], params["apriori_confidence"])
     u_results = run_kmeans_users(users)
 
-    # Update MongoDB
-    update_books(db, books, km_results, ap_results)
-    update_users(db, users, u_results)
+    # --- NEW: Merge in RAM + export JSON (fast) ---
+    books = merge_book_results(books, km_results, ap_results)
+    users = merge_user_results(users, u_results)
+
+    print(f"\n{'='*60}")
+    print(f"EXPORTING JSON FILES")
+    print(f"{'='*60}")
+
+    # books_path = export_json(books, os.path.join(OUTPUT_PATH, "books.json"))
+    # users_path = export_json(users, os.path.join(OUTPUT_PATH, "users.json"))
 
     # Generate report
     generate_report(params, len(books), len(ratings), len(users), n_rules, n_itemsets)
 
+    # Print import instructions
     print(f"\n{'='*60}")
-    print("COMPLETE")
+    print("DONE — Now import with mongoimport:")
     print(f"{'='*60}")
+    # print(f"  mongoimport --db {DB_NAME} --collection books --file \"{books_path}\" --jsonArray --drop")
+    # print(f"  mongoimport --db {DB_NAME} --collection users --file \"{users_path}\" --jsonArray --drop")
+    print(f"{'='*60}")
+
+    # --- OLD: Direct MongoDB write (slow, uncomment if needed) ---
+    # from pymongo import UpdateOne
+    # update_books(db, books, km_results, ap_results)
+    # update_users(db, users, u_results)
 
     client.close()
 
