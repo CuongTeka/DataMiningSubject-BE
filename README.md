@@ -34,5 +34,5 @@ Localhost chạy ở port 3000
 <tr><td>output</td><td></td><td>ouput từ script 01</td></tr>
 <tr><td></td><td>preprocess_schema_compat.py</td><td>preprocess dữ liệu và chuyển về json</td></tr>
 <tr><td></td><td>01_evaluate_params.py</td><td>script chạy qua toàn bộ dữ liệu để tìm tham số tối ưu cho thuật toán</td></tr>
-<tr><td></td><td>02_run_algorithms.py</td><td>sử dụng dữ liệu output/params.json từ script 01 để chạy thuật toán K-means, Apriori sau đó lưu kết quả vào database</td></tr>
+<tr><td></td><td>02_run_algorithms.py</td><td>sử dụng dữ liệu output/params.json từ script 01 để chạy thuật toán K-Means sau đó lưu kết quả vào database</td></tr>
 </table>

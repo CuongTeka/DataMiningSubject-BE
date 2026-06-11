@@ -104,16 +104,6 @@ const booksSchema = new mongoose.Schema(
       default: null,
     },
 
-    // ---- Apriori/FP-Growth Association Rules ----
-    association_rules: [
-      {
-        related_isbn: { type: String, trim: true },
-        confidence: { type: Number, min: 0, max: 1 },
-        support: { type: Number, min: 0, max: 1 },
-        lift: { type: Number, min: 0 },
-      },
-    ],
-
     createdAt: {
       type: Date,
       default: Date.now,

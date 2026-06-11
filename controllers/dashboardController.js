@@ -169,39 +169,3 @@ exports.topPublishers = (req, res, next) => {
     .catch(next);
 };
 
-// GET /dashboard/association-rules
-exports.associationRules = (req, res, next) => {
-  const { isbn } = req.query;
-
-  if (!isbn) {
-    return res.status(400).json({ message: "isbn query parameter required" });
-  }
-
-  Book.findOne({ isbn }, { association_rules: 1, title: 1, isbn: 1 })
-    .then((book) => {
-      if (!book) return res.status(404).json({ message: "Book not found" });
-
-      const rules = book.association_rules || [];
-      const relatedIsbns = rules.map((r) => r.related_isbn);
-
-      return Book.find(
-        { isbn: { $in: relatedIsbns } },
-        { isbn: 1, title: 1, author: 1 }
-      ).then((relatedBooks) => {
-        const bookMap = {};
-        relatedBooks.forEach((b) => {
-          bookMap[b.isbn] = { title: b.title, author: b.author };
-        });
-
-        res.json({
-          book: { isbn: book.isbn, title: book.title },
-          rules: rules.map((r) => ({
-            ...r.toObject(),
-            related_title: bookMap[r.related_isbn]?.title || "Unknown",
-            related_author: bookMap[r.related_isbn]?.author || "Unknown",
-          })),
-        });
-      });
-    })
-    .catch(next);
-};

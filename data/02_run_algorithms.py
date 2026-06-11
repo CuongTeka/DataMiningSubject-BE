@@ -1,26 +1,20 @@
 """
-Step 2: Run K-Means + Apriori on Full Data
-Reads params.json from Step 1, runs both algorithms, exports JSON for mongoimport.
+Step 2: Run K-Means on Full Data
+Reads params.json from Step 1, runs K-Means on books and users, exports JSON for mongoimport.
 
 Run in Google Colab OR locally. Expected runtime: 10-20 minutes.
 """
 
 # @title Install dependencies (uncomment for Colab)
-# !pip install pymongo scikit-learn mlxtend -q
+# !pip install pymongo scikit-learn -q
 
-import pandas as pd
 import numpy as np
 import json
 import os
 from pymongo import MongoClient
-# from pymongo import UpdateOne  # Uncomment if using old direct-write approach
-from collections import Counter, defaultdict
 
 from sklearn.cluster import MiniBatchKMeans
 from sklearn.preprocessing import StandardScaler
-
-from mlxtend.frequent_patterns import apriori, association_rules
-from mlxtend.preprocessing import TransactionEncoder
 
 # ============================================================================
 # CONFIGURATION
@@ -36,11 +30,9 @@ if RUN_MODE == "colab":
 else:
     OUTPUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
 
-PARAMS_PATH = os.path.join(OUTPUT_PATH, "params_low.json")
+PARAMS_PATH = os.path.join(OUTPUT_PATH, "params.json")
 REPORT_PATH = os.path.join(OUTPUT_PATH, "ALGORITHM_REPORT.md")
 RANDOM_STATE = 42
-TOP_N_RULES = 5
-APRIORI_MIN_ITEM_FREQ = 3
 
 
 # ============================================================================
@@ -62,6 +54,7 @@ def load_params():
 # ============================================================================
 
 def extract_book_features(books):
+    """Extract 5 features for K-Means clustering."""
     isbns, features = [], []
     for book in books:
         isbn = book.get("isbn", "")
@@ -71,35 +64,17 @@ def extract_book_features(books):
         review_count = len(reviews)
         avg_rating = 0
         avg_review_len = 0
+        rating_std = 0
         if reviews:
             rats = [r.get("rating", 0) for r in reviews if r.get("rating") is not None and r.get("rating") > 0]
             avg_rating = np.mean(rats) if rats else 0
+            rating_std = np.std(rats) if len(rats) > 1 else 0
             lengths = [r.get("text_length", 0) for r in reviews]
             avg_review_len = np.mean(lengths) if lengths else 0
 
         isbns.append(isbn)
-        features.append([avg_rating, review_count, year, avg_review_len])
+        features.append([avg_rating, review_count, year, avg_review_len, rating_std])
     return isbns, np.array(features)
-
-
-def filter_transactions_by_item_freq(transactions, min_freq=3):
-    """Filter to popular items to prevent OOM in Apriori."""
-    item_counts = Counter()
-    for t in transactions:
-        for item in t:
-            item_counts[item] += 1
-
-    popular_items = {item for item, count in item_counts.items() if count >= min_freq}
-    print(f"  Unique items: {len(item_counts)} -> Popular (freq >= {min_freq}): {len(popular_items)}")
-
-    filtered = []
-    for t in transactions:
-        kept = [item for item in t if item in popular_items]
-        if len(kept) >= 2:
-            filtered.append(kept)
-
-    print(f"  Transactions: {len(transactions):,} -> {len(filtered):,}")
-    return filtered
 
 
 def export_json(data, filepath):
@@ -138,17 +113,29 @@ def run_kmeans(books, n_clusters):
     centroids = feat_scaler.inverse_transform(kmeans.cluster_centers_)
     cluster_labels = {}
     for i, c in enumerate(centroids):
-        avg_r, count, avg_y, avg_len = c
-        if avg_r >= 4.0:
-            label = "high-rated"
-        elif avg_r >= 3.0:
-            label = "medium-rated"
-        elif count > 10:
-            label = "popular-mixed"
-        elif avg_y > 2005:
-            label = "recent-books"
+        avg_r, count, avg_y, avg_len, avg_std = c
+        # print(f"Cluster {i}: Rating={avg_r:.2f}, Reviews={count:.1f}, Year={avg_y:.0f}, Len={avg_len:.0f}, Std={avg_std:.2f}")
+        if count < 0.5 or avg_r < 0.1:
+            if int(avg_y) == 0:
+                label = f"unrated-missing-year (C{i})"
+            else:
+                label = f"unrated-historical-circa-{int(avg_y)}"
+                
         else:
-            label = "classic-books"
+            if avg_r >= 4.0:
+                qual = "highly-rated"
+            elif avg_r >= 3.0:
+                qual = "average-rated"
+            else:
+                qual = "low-rated"
+                
+            if count >= 10:
+                pop = "popular"
+            else:
+                pop = "niche"
+                
+            label = f"{qual}-{pop}"
+        
         cluster_labels[i] = label
 
     unique, counts = np.unique(labels, return_counts=True)
@@ -195,149 +182,11 @@ def run_kmeans_users(users):
 
 
 # ============================================================================
-# APRIORI (Association Rules)
+# MERGE RESULTS INTO DOCUMENTS
 # ============================================================================
 
-def run_apriori(ratings, min_support, min_confidence):
-    print(f"\n{'='*60}")
-    print(f"APRIORI — support={min_support}, confidence={min_confidence}")
-    print(f"{'='*60}")
-
-    user_books = defaultdict(set)
-    for r in ratings:
-        rating = r.get("rating")
-        if rating is not None and rating >= 4:
-            user_books[r["user_id"]].add(r["isbn"])
-
-    raw_transactions = [list(b) for b in user_books.values() if 2 <= len(b) <= 15]
-    print(f"  Raw transactions: {len(raw_transactions):,}")
-
-    if len(raw_transactions) < 50:
-        print("  Not enough transactions, skipping...")
-        return {}, 0, 0
-
-    transactions = filter_transactions_by_item_freq(raw_transactions, APRIORI_MIN_ITEM_FREQ)
-
-    if len(transactions) < 50:
-        print("  Not enough transactions after filtering, skipping...")
-        return {}, 0, 0
-
-    te = TransactionEncoder()
-    te_array = te.fit(transactions).transform(transactions)
-    df_enc = pd.DataFrame(te_array, columns=te.columns_)
-    print(f"  One-hot matrix: {df_enc.shape[0]} x {df_enc.shape[1]}")
-    print(f"  Memory: {df_enc.memory_usage(deep=True).sum() / 1024 / 1024:.1f} MB")
-
-    del raw_transactions, transactions, te_array
-
-    freq = apriori(df_enc, min_support=min_support, use_colnames=True)
-    print(f"  Frequent itemsets: {len(freq):,}")
-
-    if len(freq) == 0:
-        del df_enc
-        return {}, 0, 0
-
-    n_itemsets = len(freq)
-    rules = association_rules(freq, metric="confidence", min_threshold=min_confidence)
-    print(f"  Rules: {len(rules):,}")
-
-    del df_enc, freq
-
-    if len(rules) == 0:
-        return {}, 0, 0
-
-    result = defaultdict(list)
-    for _, rule in rules.iterrows():
-        for a in rule["antecedents"]:
-            for c in rule["consequents"]:
-                if a != c:
-                    result[a].append({
-                        "related_isbn": c,
-                        "confidence": float(round(rule["confidence"], 4)),
-                        "support": float(round(rule["support"], 4)),
-                        "lift": float(round(rule["lift"], 4)),
-                    })
-
-    for isbn in result:
-        result[isbn] = sorted(result[isbn], key=lambda x: x["confidence"], reverse=True)[:TOP_N_RULES]
-
-    print(f"  Books with rules: {len(result):,}")
-    return dict(result), len(rules), n_itemsets
-
-
-# ============================================================================
-# OLD APPROACH: DIRECT MONGODB WRITE (slow, use only if needed)
-# ============================================================================
-
-# def safe_bulk_write(collection, ops, max_retries=3):
-#     """Retry bulk_write on connection errors."""
-#     for attempt in range(max_retries):
-#         try:
-#             collection.bulk_write(ops)
-#             return True
-#         except Exception as e:
-#             if attempt < max_retries - 1:
-#                 print(f"    [retry {attempt+1}/{max_retries}] {type(e).__name__}: {e}")
-#                 import time; time.sleep(5)
-#             else:
-#                 print(f"    [FAILED after {max_retries} retries] {e}")
-#                 return False
-
-# def update_books(db, books, km_results, ap_results):
-#     """Write algorithm results directly to MongoDB via bulk_write."""
-#     print(f"\n  Updating books in MongoDB...")
-#     ops, updated, failed = [], 0, 0
-#     BATCH = 300
-#     for book in books:
-#         isbn = book.get("isbn", "")
-#         update = {}
-#         if isbn in km_results:
-#             cid, clabel = km_results[isbn]
-#             update["cluster_id"] = cid
-#             update["cluster_label"] = clabel
-#         if isbn in ap_results:
-#             update["association_rules"] = ap_results[isbn]
-#         if update:
-#             ops.append(UpdateOne({"isbn": isbn}, {"$set": update}))
-#             updated += 1
-#         if len(ops) >= BATCH:
-#             if not safe_bulk_write(db.books, ops):
-#                 failed += len(ops)
-#             ops = []
-#             print(f"    {updated:,} books...")
-#     if ops:
-#         if not safe_bulk_write(db.books, ops):
-#             failed += len(ops)
-#     print(f"  Done: {updated:,} books updated ({failed} failed)")
-
-# def update_users(db, users, u_results):
-#     """Write K-Means results directly to MongoDB via bulk_write."""
-#     print(f"\n  Updating users in MongoDB...")
-#     ops, updated, failed = [], 0, 0
-#     BATCH = 500
-#     for user in users:
-#         uid = user.get("user_id", "")
-#         if uid in u_results:
-#             cid, clabel = u_results[uid]
-#             ops.append(UpdateOne({"user_id": uid}, {"$set": {"cluster_id": cid, "cluster_label": clabel}}))
-#             updated += 1
-#         if len(ops) >= BATCH:
-#             if not safe_bulk_write(db.users, ops):
-#                 failed += len(ops)
-#             ops = []
-#             print(f"    {updated:,} users...")
-#     if ops:
-#         if not safe_bulk_write(db.users, ops):
-#             failed += len(ops)
-#     print(f"  Done: {updated:,} users updated ({failed} failed)")
-
-
-# ============================================================================
-# NEW APPROACH: EXPORT JSON -> mongoimport (fast)
-# ============================================================================
-
-def merge_book_results(books, km_results, ap_results):
-    """Merge algorithm results into book documents in RAM, then export JSON."""
+def merge_book_results(books, km_results):
+    """Merge K-Means results into book documents in RAM."""
     print(f"\n  Merging results into {len(books):,} book documents...")
     updated = 0
     for book in books:
@@ -348,11 +197,6 @@ def merge_book_results(books, km_results, ap_results):
             cid, clabel = km_results[isbn]
             book["cluster_id"] = cid
             book["cluster_label"] = clabel
-
-        if isbn in ap_results:
-            book["association_rules"] = ap_results[isbn]
-
-        if isbn in km_results or isbn in ap_results:
             updated += 1
 
     print(f"  Merged: {updated:,} books updated")
@@ -360,7 +204,7 @@ def merge_book_results(books, km_results, ap_results):
 
 
 def merge_user_results(users, u_results):
-    """Merge K-Means results into user documents in RAM, then export JSON."""
+    """Merge K-Means results into user documents in RAM."""
     print(f"\n  Merging results into {len(users):,} user documents...")
     updated = 0
     for user in users:
@@ -381,7 +225,7 @@ def merge_user_results(users, u_results):
 # GENERATE REPORT
 # ============================================================================
 
-def generate_report(params, n_books, n_ratings, n_users, n_rules, n_itemsets):
+def generate_report(params, n_books, n_ratings, n_users):
     os.makedirs(os.path.dirname(REPORT_PATH), exist_ok=True)
 
     report = f"""# Data Mining Algorithm Report
@@ -398,39 +242,27 @@ def generate_report(params, n_books, n_ratings, n_users, n_rules, n_itemsets):
 
 | Algorithm | Parameter | Value | Selection Method |
 |-----------|-----------|-------|------------------|
-| K-Means (Books) | K | {params['kmeans_k']} | Silhouette Score (K=2..15) |
+| K-Means (Books) | K | {params['kmeans_k']} | Silhouette Score (K=4..15, min K=4) |
 | K-Means (Users) | K | 3 | Domain knowledge |
-| Apriori | min_support | {params['apriori_support']} | Rules count >= 10 |
-| Apriori | min_confidence | {params['apriori_confidence']} | Fixed |
 
 ### Evaluation Sample Sizes
 - Books: {params['sample_sizes']['books']:,}
-- Transactions: {params['sample_sizes']['transactions']:,}
 
 ## 1. K-Means Clustering (Books)
 
-**Features**: avg_rating, review_count, year, avg_review_length
+**Features**: avg_rating, review_count, year, avg_review_length, rating_std
 **Method**: MiniBatchKMeans with StandardScaler
 **K = {params['kmeans_k']}**, Silhouette = {params['kmeans_silhouette']:.4f}
 
 **Cluster Labels**:
-- `high-rated` — avg rating >= 4.0
-- `medium-rated` — avg rating >= 3.0
-- `popular-mixed` — high review count
-- `recent-books` — published after 2005
-- `classic-books` — older publications
+- `highly-rated-popular` — avg rating >= 4.0, review count >= 5
+- `highly-rated-niche` — avg rating >= 4.0, few reviews
+- `average-rated-popular` — avg rating >= 3.0, review count >= 10
+- `average-rated` — avg rating >= 3.0
+- `recent-low-rated` — published after 2005, lower ratings
+- `classic-low-rated` — older publications, lower ratings
 
-## 2. Apriori (Association Rules)
-
-**Method**: Books rated >= 4 by same user form transactions
-**Memory optimization**: Filtered to books appearing in 3+ transactions
-**min_support = {params['apriori_support']}**, min_confidence = {params['apriori_confidence']}
-**Frequent itemsets**: {n_itemsets:,}
-**Rules generated**: {n_rules:,}
-
-**Output**: `association_rules[]` with `related_isbn`, `confidence`, `support`, `lift`
-
-## 3. K-Means (Users)
+## 2. K-Means (Users)
 
 **Features**: age, has_country_flag
 **K = 3**: young-readers, adult-readers, senior-readers
@@ -447,7 +279,7 @@ def generate_report(params, n_books, n_ratings, n_users, n_rules, n_itemsets):
 
 def main():
     print("=" * 60)
-    print("STEP 2: RUN ALGORITHMS (K-Means + Apriori)")
+    print("STEP 2: RUN ALGORITHMS (K-Means)")
     print(f"Mode: {RUN_MODE}")
     print("=" * 60)
 
@@ -465,35 +297,30 @@ def main():
 
     # Run algorithms
     km_results = run_kmeans(books, params["kmeans_k"])
-    ap_results, n_rules, n_itemsets = run_apriori(ratings, params["apriori_support"], params["apriori_confidence"])
     u_results = run_kmeans_users(users)
 
-    # --- NEW: Merge in RAM + export JSON (fast) ---
-    books = merge_book_results(books, km_results, ap_results)
+    # Merge in RAM + export JSON
+    books = merge_book_results(books, km_results)
     users = merge_user_results(users, u_results)
 
     print(f"\n{'='*60}")
     print(f"EXPORTING JSON FILES")
     print(f"{'='*60}")
 
-    # books_path = export_json(books, os.path.join(OUTPUT_PATH, "books.json"))
-    # users_path = export_json(users, os.path.join(OUTPUT_PATH, "users.json"))
+    books_path = export_json(books, os.path.join(OUTPUT_PATH, "books.json"))
+    users_path = export_json(users, os.path.join(OUTPUT_PATH, "users.json"))
 
     # Generate report
-    generate_report(params, len(books), len(ratings), len(users), n_rules, n_itemsets)
+    # generate_report(params, len(books), len(ratings), len(users))
 
     # Print import instructions
     print(f"\n{'='*60}")
-    print("DONE — Now import with mongoimport:")
-    print(f"{'='*60}")
+    print("DONE")
+    # print(f"{'='*60}")
     # print(f"  mongoimport --db {DB_NAME} --collection books --file \"{books_path}\" --jsonArray --drop")
     # print(f"  mongoimport --db {DB_NAME} --collection users --file \"{users_path}\" --jsonArray --drop")
+    # print(f"{'='*60}")
     print(f"{'='*60}")
-
-    # --- OLD: Direct MongoDB write (slow, uncomment if needed) ---
-    # from pymongo import UpdateOne
-    # update_books(db, books, km_results, ap_results)
-    # update_users(db, users, u_results)
 
     client.close()
 

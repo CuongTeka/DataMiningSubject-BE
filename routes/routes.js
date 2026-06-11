@@ -51,7 +51,6 @@ router.get("/dashboard/stats", authMiddleware, dashboard.stats);
 router.get("/dashboard/clusters", authMiddleware, dashboard.clusters);
 router.get("/dashboard/user-clusters", authMiddleware, dashboard.userClusters);
 router.get("/dashboard/top-books", authMiddleware, dashboard.topBooks);
-router.get("/dashboard/association-rules", authMiddleware, dashboard.associationRules);
 router.get("/dashboard/rating-distribution", authMiddleware, dashboard.ratingDistribution);
 router.get("/dashboard/year-distribution", authMiddleware, dashboard.yearDistribution);
 router.get("/dashboard/top-publishers", authMiddleware, dashboard.topPublishers);

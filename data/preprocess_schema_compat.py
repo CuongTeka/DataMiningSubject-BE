@@ -181,8 +181,7 @@ def process_books(filepath):
     """
     Process Books.csv -> schema-compatible JSON.
     Schema fields: isbn, title, author, author_normalized, year, publisher,
-                   image_urls, reviews[], cluster_id, cluster_label,
-                   predicted_category, knn_confidence, association_rules
+                   image_urls, reviews[], cluster_id, cluster_label
     """
     print(f"\n{'='*60}")
     print(f"Processing Books: {filepath}")
@@ -223,10 +222,9 @@ def process_books(filepath):
                 'large': str(row.get('Image-URL-L', '')).strip() if pd.notna(row.get('Image-URL-L')) else '',
             },
             'reviews': [],  # Will be populated later
-            # Algorithm fields (populated by run_algorithms.py)
+            # Algorithm fields (populated by 02_run_algorithms.py)
             'cluster_id': None,
             'cluster_label': None,
-            'association_rules': [],
         }
         records.append(doc)
 
